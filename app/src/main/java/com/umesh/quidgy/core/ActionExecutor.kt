@@ -223,22 +223,45 @@ class ActionExecutor(
         val query = params["query"]?.trim().orEmpty()
         val pkg = (params["package"] ?: params["packageName"])?.trim()?.takeIf { it.isNotEmpty() }
 
-        val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+        val baseMediaIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
             putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
             putExtra(SearchManager.QUERY, query)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
-        if (pkg != null && isPackageInstalled(pkg)) {
-            intent.setPackage(pkg)
+        if (pkg != null) {
+            val targetedIntent = Intent(baseMediaIntent).setPackage(pkg)
+            try {
+                context.startActivity(targetedIntent)
+                return true
+            } catch (_: ActivityNotFoundException) {
+                Log.d(TAG, "Package $pkg cannot handle MEDIA_PLAY_FROM_SEARCH; trying generic chooser")
+            } catch (e: Exception) {
+                Log.w(TAG, "Targeted media intent failed for $pkg", e)
+            }
         }
 
         return try {
-            context.startActivity(intent)
+            context.startActivity(baseMediaIntent)
             true
         } catch (_: ActivityNotFoundException) {
-            showToast("No compatible music player found")
-            false
+            val ytMusicFallbackIntent = Intent(
+                Intent.ACTION_VIEW,
+                "https://music.youtube.com/search?q=${Uri.encode(query)}".toUri(),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(ytMusicFallbackIntent)
+                true
+            } catch (_: ActivityNotFoundException) {
+                showToast("No compatible music player found")
+                false
+            } catch (e: Exception) {
+                Log.w(TAG, "Fallback YouTube Music URL failed for query=$query", e)
+                showToast("No compatible music player found")
+                false
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Failed launching media playback for query=$query", e)
             showToast("No compatible music player found")
@@ -483,12 +506,6 @@ class ActionExecutor(
             }
         }
         return false
-    }
-
-    private fun isPackageInstalled(packageName: String): Boolean {
-        val pm = context.packageManager
-        return runCatching { pm.getPackageInfo(packageName, 0) }.isSuccess ||
-            pm.getLaunchIntentForPackage(packageName) != null
     }
 
     private fun showToast(message: String) {
