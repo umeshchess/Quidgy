@@ -1,10 +1,13 @@
 package com.umesh.quidgy.widget
 
 import android.appwidget.AppWidgetManager
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.core.app.ActivityCompat
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.updateAppWidgetState
@@ -13,15 +16,18 @@ import com.umesh.quidgy.core.ActionExecutor
 import com.umesh.quidgy.core.ActionType
 import com.umesh.quidgy.core.WorkflowJson
 import com.umesh.quidgy.core.WorkflowStep
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * Translucent foreground trampoline activity invoked when a pinned Glance widget is tapped.
- * Running inside a foreground Activity avoids Android Background Activity Launch (BAL) blocks
- * and spaces consecutive cold-start app launches cleanly.
+ * Running inside a foreground Activity avoids Android Background Activity Launch (BAL) blocks,
+ * requests audio permission if needed, and spaces consecutive cold-start app launches cleanly.
  */
 class WidgetExecutorActivity : ComponentActivity() {
+
+    private var audioPermissionDeferred: CompletableDeferred<Boolean>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,7 +46,7 @@ class WidgetExecutorActivity : ComponentActivity() {
                 } else if (!fallbackJson.isNullOrBlank()) {
                     val workflow = WorkflowJson.decode(fallbackJson)
                     if (workflow != null) {
-                        executeStepsWithLaunchDelay(workflow.onSteps)
+                        executeStepsWithPermissions(workflow.onSteps)
                     }
                 }
             } catch (t: Throwable) {
@@ -49,6 +55,20 @@ class WidgetExecutorActivity : ComponentActivity() {
                 finish()
                 disableTransition(isOpen = false)
             }
+        }
+    }
+
+    @Deprecated("Required for ActivityCompat.requestPermissions callback handling")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_CODE_AUDIO_PERMISSION) {
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            audioPermissionDeferred?.complete(granted)
+            audioPermissionDeferred = null
         }
     }
 
@@ -79,13 +99,33 @@ class WidgetExecutorActivity : ComponentActivity() {
         }
 
         if (stepsToRun.isNotEmpty()) {
-            executeStepsWithLaunchDelay(stepsToRun)
+            executeStepsWithPermissions(stepsToRun)
         }
 
         DynamicWidget().update(this, glanceId)
     }
 
-    private suspend fun executeStepsWithLaunchDelay(steps: List<WorkflowStep>) {
+    private suspend fun executeStepsWithPermissions(steps: List<WorkflowStep>) {
+        val needsAudio = steps.any { it.action == ActionType.PLAY_MEDIA }
+        if (needsAudio && !ActionExecutor.hasAudioReadPermission(this)) {
+            val deferred = CompletableDeferred<Boolean>()
+            audioPermissionDeferred = deferred
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(ActionExecutor.requiredAudioPermission()),
+                REQUEST_CODE_AUDIO_PERMISSION,
+            )
+            val granted = deferred.await()
+            if (!granted) {
+                Toast.makeText(
+                    this,
+                    "Audio permission is required to play local songs",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                return
+            }
+        }
+
         val executor = ActionExecutor(this)
         for (index in steps.indices) {
             val step = steps[index]
@@ -110,6 +150,7 @@ class WidgetExecutorActivity : ComponentActivity() {
     companion object {
         private const val TAG = "WidgetExecutorActivity"
         private const val APP_LAUNCH_DELAY_MS = 300L
+        private const val REQUEST_CODE_AUDIO_PERMISSION = 401
 
         const val EXTRA_APP_WIDGET_ID = "extra_app_widget_id"
         const val EXTRA_WORKFLOW_JSON = "extra_workflow_json"

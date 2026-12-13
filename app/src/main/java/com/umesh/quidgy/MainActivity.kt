@@ -125,6 +125,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.umesh.quidgy.ai.ApiKeyStore
 import com.umesh.quidgy.ai.ThemeMode
 import com.umesh.quidgy.ai.WorkflowCompiler
+import com.umesh.quidgy.core.ActionExecutor
 import com.umesh.quidgy.core.ActionType
 import com.umesh.quidgy.core.UsageLimiter
 import com.umesh.quidgy.core.UsageSnapshot
@@ -661,6 +662,7 @@ fun QuidgyHomeScreen(
     var hasDndAccess by remember { mutableStateOf(checkDndAccess(context)) }
     var hasWriteSettings by remember { mutableStateOf(Settings.System.canWrite(context)) }
     var hasContactsPermission by remember { mutableStateOf(checkContactsPermission(context)) }
+    var hasAudioPermission by remember { mutableStateOf(ActionExecutor.hasAudioReadPermission(context)) }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -668,6 +670,7 @@ fun QuidgyHomeScreen(
                 hasDndAccess = checkDndAccess(context)
                 hasWriteSettings = Settings.System.canWrite(context)
                 hasContactsPermission = checkContactsPermission(context)
+                hasAudioPermission = ActionExecutor.hasAudioReadPermission(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -680,6 +683,12 @@ fun QuidgyHomeScreen(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         hasContactsPermission = granted || checkContactsPermission(context)
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasAudioPermission = granted || ActionExecutor.hasAudioReadPermission(context)
     }
 
     val speechLauncher = rememberLauncherForActivityResult(
@@ -908,6 +917,7 @@ fun QuidgyHomeScreen(
                     hasDndAccess = hasDndAccess,
                     hasWriteSettings = hasWriteSettings,
                     hasContactsPermission = hasContactsPermission,
+                    hasAudioPermission = hasAudioPermission,
                     onWorkflowUpdated = { updated ->
                         generatedWorkflow = updated
                     },
@@ -916,7 +926,16 @@ fun QuidgyHomeScreen(
                     onGrantContactsClick = {
                         contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                     },
+                    onGrantAudioClick = {
+                        audioPermissionLauncher.launch(ActionExecutor.requiredAudioPermission())
+                    },
                     onPinClick = {
+                        val needsAudio = (workflow.onSteps + workflow.offSteps).any {
+                            it.action == ActionType.PLAY_MEDIA
+                        }
+                        if (needsAudio && !hasAudioPermission) {
+                            audioPermissionLauncher.launch(ActionExecutor.requiredAudioPermission())
+                        }
                         scope.launch {
                             val sanitized = workflow.copy(
                                 label = workflow.label.trim().ifEmpty { "Quidgy" },
@@ -941,10 +960,14 @@ fun QuidgyHomeScreen(
             hasDndAccess = hasDndAccess,
             hasWriteSettings = hasWriteSettings,
             hasContactsPermission = hasContactsPermission,
+            hasAudioPermission = hasAudioPermission,
             onGrantDndClick = { openDndSettings(context) },
             onGrantWriteSettingsClick = { openWriteSettings(context) },
             onGrantContactsClick = {
                 contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+            },
+            onGrantAudioClick = {
+                audioPermissionLauncher.launch(ActionExecutor.requiredAudioPermission())
             },
             onDismiss = { permissionPromptWorkflow = null },
         )
@@ -1107,10 +1130,12 @@ private fun WorkflowPreviewCard(
     hasDndAccess: Boolean,
     hasWriteSettings: Boolean,
     hasContactsPermission: Boolean,
+    hasAudioPermission: Boolean,
     onWorkflowUpdated: (WidgetWorkflow) -> Unit,
     onGrantDndClick: () -> Unit,
     onGrantWriteSettingsClick: () -> Unit,
     onGrantContactsClick: () -> Unit,
+    onGrantAudioClick: () -> Unit,
     onPinClick: () -> Unit,
 ) {
     val allSteps = workflow.onSteps + workflow.offSteps
@@ -1121,6 +1146,7 @@ private fun WorkflowPreviewCard(
                 it.params["table"]?.equals("SYSTEM", ignoreCase = true) == true)
     }
     val needsContacts = allSteps.any { it.action == ActionType.WHATSAPP_MESSAGE }
+    val needsAudio = allSteps.any { it.action == ActionType.PLAY_MEDIA }
     var showCustomizer by remember { mutableStateOf(false) }
 
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -1150,7 +1176,7 @@ private fun WorkflowPreviewCard(
                 StepSection(title = "OFF Steps", steps = workflow.offSteps)
             }
 
-            if (needsDnd || needsBrightness || needsContacts) {
+            if (needsDnd || needsBrightness || needsContacts || needsAudio) {
                 HorizontalDivider()
                 Text(
                     text = "Required Permissions",
@@ -1176,6 +1202,13 @@ private fun WorkflowPreviewCard(
                         label = "Contacts Access",
                         granted = hasContactsPermission,
                         onGrantClick = onGrantContactsClick,
+                    )
+                }
+                if (needsAudio) {
+                    PermissionRow(
+                        label = "Audio / Music Access",
+                        granted = hasAudioPermission,
+                        onGrantClick = onGrantAudioClick,
                     )
                 }
             }
@@ -1224,15 +1257,18 @@ private fun MissingPermissionsDialog(
     hasDndAccess: Boolean,
     hasWriteSettings: Boolean,
     hasContactsPermission: Boolean,
+    hasAudioPermission: Boolean,
     onGrantDndClick: () -> Unit,
     onGrantWriteSettingsClick: () -> Unit,
     onGrantContactsClick: () -> Unit,
+    onGrantAudioClick: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val allSteps = workflow.onSteps + workflow.offSteps
     val needsDnd = allSteps.any { it.action == ActionType.SET_DND }
     val needsBrightness = allSteps.any { it.action == ActionType.SET_BRIGHTNESS }
     val needsContacts = allSteps.any { it.action == ActionType.WHATSAPP_MESSAGE }
+    val needsAudio = allSteps.any { it.action == ActionType.PLAY_MEDIA }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1263,6 +1299,13 @@ private fun MissingPermissionsDialog(
                         label = "Contacts Access",
                         granted = hasContactsPermission,
                         onGrantClick = onGrantContactsClick,
+                    )
+                }
+                if (needsAudio) {
+                    PermissionRow(
+                        label = "Audio / Music Access",
+                        granted = hasAudioPermission,
+                        onGrantClick = onGrantAudioClick,
                     )
                 }
             }
@@ -1422,10 +1465,12 @@ fun QuidgyHomePreview() {
             hasDndAccess = true,
             hasWriteSettings = false,
             hasContactsPermission = false,
+            hasAudioPermission = true,
             onWorkflowUpdated = {},
             onGrantDndClick = {},
             onGrantWriteSettingsClick = {},
             onGrantContactsClick = {},
+            onGrantAudioClick = {},
             onPinClick = {},
         )
     }

@@ -2,8 +2,8 @@ package com.umesh.quidgy.core
 
 import android.Manifest
 import android.app.NotificationManager
-import android.app.SearchManager
 import android.content.ActivityNotFoundException
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,6 +11,7 @@ import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.ContactsContract
@@ -220,52 +221,88 @@ class ActionExecutor(
     }
 
     private fun executePlayMedia(params: Map<String, String>): Boolean {
-        val query = params["query"]?.trim().orEmpty()
-        val pkg = (params["package"] ?: params["packageName"])?.trim()?.takeIf { it.isNotEmpty() }
+        val rawQuery = params["query"]?.trim().orEmpty()
+        val cleanQuery = cleanMediaQuery(rawQuery)
 
-        val baseMediaIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
-            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
-            putExtra(SearchManager.QUERY, query)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!hasAudioReadPermission(context)) {
+            showToast("Grant audio permission to play local music")
+            return false
         }
 
-        if (pkg != null) {
-            val targetedIntent = Intent(baseMediaIntent).setPackage(pkg)
-            try {
-                context.startActivity(targetedIntent)
-                return true
-            } catch (_: ActivityNotFoundException) {
-                Log.d(TAG, "Package $pkg cannot handle MEDIA_PLAY_FROM_SEARCH; trying generic chooser")
-            } catch (e: Exception) {
-                Log.w(TAG, "Targeted media intent failed for $pkg", e)
-            }
+        if (cleanQuery.isBlank()) {
+            showToast("No local song found matching '$cleanQuery'")
+            return false
+        }
+
+        val songUri = findLocalAudioUri(cleanQuery)
+        if (songUri == null) {
+            showToast("No local song found matching '$cleanQuery'")
+            return false
+        }
+
+        val playIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(songUri, "audio/*")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
         return try {
-            context.startActivity(baseMediaIntent)
+            context.startActivity(playIntent)
             true
         } catch (_: ActivityNotFoundException) {
-            val ytMusicFallbackIntent = Intent(
-                Intent.ACTION_VIEW,
-                "https://music.youtube.com/search?q=${Uri.encode(query)}".toUri(),
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            try {
-                context.startActivity(ytMusicFallbackIntent)
-                true
-            } catch (_: ActivityNotFoundException) {
-                showToast("No compatible music player found")
-                false
-            } catch (e: Exception) {
-                Log.w(TAG, "Fallback YouTube Music URL failed for query=$query", e)
-                showToast("No compatible music player found")
-                false
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed launching media playback for query=$query", e)
-            showToast("No compatible music player found")
+            showToast("No compatible local music player found")
             false
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed launching local audio for uri=$songUri", e)
+            showToast("Unable to play local song")
+            false
+        }
+    }
+
+    private fun cleanMediaQuery(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val filtered = trimmed
+            .split(Regex("\\s+"))
+            .filterNot { it.lowercase() in MEDIA_FILLER_WORDS }
+            .joinToString(" ")
+            .trim()
+        return filtered.ifEmpty { trimmed }
+    }
+
+    private fun findLocalAudioUri(cleanQuery: String): Uri? {
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.ALBUM,
+        )
+        val selection =
+            "${MediaStore.Audio.Media.TITLE} LIKE ? OR " +
+                "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR " +
+                "${MediaStore.Audio.Media.ALBUM} LIKE ?"
+        val pattern = "%$cleanQuery%"
+        val selectionArgs = arrayOf(pattern, pattern, pattern)
+
+        return try {
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val idColumn = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
+                if (idColumn < 0) return@use null
+                val id = cursor.getLong(idColumn)
+                ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+            }
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Audio permission denied querying MediaStore", e)
+            null
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed querying MediaStore.Audio for query=$cleanQuery", e)
+            null
         }
     }
 
@@ -514,8 +551,24 @@ class ActionExecutor(
         }
     }
 
-    private companion object {
-        const val TAG = "ActionExecutor"
-        const val WHATSAPP_PACKAGE = "com.whatsapp"
+    companion object {
+        private const val TAG = "ActionExecutor"
+        private const val WHATSAPP_PACKAGE = "com.whatsapp"
+        private val MEDIA_FILLER_WORDS = setOf("song", "songs", "music", "track", "tracks", "mp3")
+
+        fun requiredAudioPermission(): String {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Manifest.permission.READ_MEDIA_AUDIO
+            } else {
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+        }
+
+        fun hasAudioReadPermission(context: Context): Boolean {
+            return ContextCompat.checkSelfPermission(
+                context,
+                requiredAudioPermission(),
+            ) == PackageManager.PERMISSION_GRANTED
+        }
     }
 }
