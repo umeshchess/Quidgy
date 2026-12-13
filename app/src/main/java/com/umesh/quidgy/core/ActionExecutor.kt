@@ -179,19 +179,28 @@ class ActionExecutor(
         )
     }
 
-    private fun executeLaunchApp(params: Map<String, String>): Boolean {
-        val packageName = params["packageName"] ?: params["package"]
-        if (packageName.isNullOrBlank()) return false
+    fun resolveLaunchIntent(params: Map<String, String>): Intent? {
+        val packageName = (params["packageName"] ?: params["package"])?.trim()
+        if (packageName.isNullOrBlank()) return null
 
         val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
-            ?: return false
+        if (launchIntent == null) {
+            Log.w(TAG, "No launch intent found for package=$packageName")
+            showToast("App not installed: $packageName")
+            return null
+        }
 
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return launchIntent
+    }
+
+    private fun executeLaunchApp(params: Map<String, String>): Boolean {
+        val launchIntent = resolveLaunchIntent(params) ?: return false
         return try {
             context.startActivity(launchIntent)
             true
         } catch (e: Exception) {
-            Log.w(TAG, "Failed launching package $packageName", e)
+            Log.w(TAG, "Failed launching package ${launchIntent.`package`}", e)
             false
         }
     }

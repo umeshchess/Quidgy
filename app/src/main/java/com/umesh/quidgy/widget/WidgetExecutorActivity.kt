@@ -1,6 +1,7 @@
 package com.umesh.quidgy.widget
 
 import android.appwidget.AppWidgetManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -17,7 +18,6 @@ import com.umesh.quidgy.core.ActionType
 import com.umesh.quidgy.core.WorkflowJson
 import com.umesh.quidgy.core.WorkflowStep
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -127,12 +127,30 @@ class WidgetExecutorActivity : ComponentActivity() {
         }
 
         val executor = ActionExecutor(this)
-        for (index in steps.indices) {
+        var index = 0
+        while (index < steps.size) {
             val step = steps[index]
-            executor.executeStep(step)
-            val nextStep = steps.getOrNull(index + 1)
-            if (step.action == ActionType.LAUNCH_APP && nextStep?.action == ActionType.LAUNCH_APP) {
-                delay(APP_LAUNCH_DELAY_MS)
+            if (step.action == ActionType.LAUNCH_APP) {
+                val batchIntents = mutableListOf<Intent>()
+                var cursor = index
+                while (cursor < steps.size && steps[cursor].action == ActionType.LAUNCH_APP) {
+                    executor.resolveLaunchIntent(steps[cursor].params)?.let { batchIntents.add(it) }
+                    cursor++
+                }
+                if (batchIntents.size > 1) {
+                    try {
+                        startActivities(batchIntents.toTypedArray())
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Batched startActivities failed; falling back sequentially", e)
+                        batchIntents.forEach { intent -> runCatching { startActivity(intent) } }
+                    }
+                } else if (batchIntents.size == 1) {
+                    runCatching { startActivity(batchIntents.first()) }
+                }
+                index = cursor
+            } else {
+                executor.executeStep(step)
+                index++
             }
         }
     }
@@ -149,7 +167,6 @@ class WidgetExecutorActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "WidgetExecutorActivity"
-        private const val APP_LAUNCH_DELAY_MS = 300L
         private const val REQUEST_CODE_AUDIO_PERMISSION = 401
 
         const val EXTRA_APP_WIDGET_ID = "extra_app_widget_id"
