@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Quidgy</string>
+    <string name="dynamic_widget_description">AI-compiled offline shortcut widget</string>
+</resources>
